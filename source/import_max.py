@@ -2172,9 +2172,9 @@ def create_mesh(context, settings, node, msh, mat, mtx):
         object_list.clear()
         if (uid in {POLY_MESH, EDIT_POLY}):
             created = create_editable_poly(context, settings, node, msh, mat)
-        elif msh.get_first(0x08FE) and (uid in {0x10, 0x11, 0x12, 0x16, 0x19, EDIT_MESH}):
+        elif msh.get_first(0x08FE) and (uid in {0x10, 0x11, 0x12, 0x16, 0x15, 0x19, EDIT_MESH}):
             created = create_editable_mesh(context, settings, node, msh, mat)
-        elif (uid in {0x10, 0x14, 0x19} and 'PRIMITIVE' in settings[1]):
+        elif (uid in {0x10, 0x19} and 'PRIMITIVE' in settings[1]):
             created = create_box(context, settings, node, msh, mat, mtx)
         elif (uid == 0x011 and 'PRIMITIVE' in settings[1]):
             created = create_sphere(context, settings, node, msh, mat, mtx)
