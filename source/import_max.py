@@ -78,26 +78,15 @@ BOOLEAN = 0x1BBAC5F7BC209AF  # Boolean
 DUMMY = 0x0000000000876234  # Dummy
 PLANE = 0x77566F65081F1DFC  # Plane
 CONE = 0x00000000A86C23DD  # Cone
+# Add these to your GUID constants block
+VRAY_SUN = 0x522E47057BF61478      # VRaySun / Sky
+VRAY_LIGHT = 0x5FD602DF3C5575A1    # VRayLight
+VRAY_LIGHT_MTL = 0x7034695C37BF3F30 # VRayLightMtl
+CAM_FREE = 0x0000000000001002      # Free Camera
+CAM_TARGET = 0x0000000000001020    # Target Camera
+LIGHT_OMNI = 0x0000000000001011    # Omni Light
+LIGHT_DIR = 0x0000000000001013     # Free Direct Light
 
-SKIPPABLE = {
-    0x0000000000001002: 'Camera',
-    0x0000000000001011: 'Omni',
-    0x0000000000001013: 'Free Direct',
-    0x0000000000001020: 'Camera Target',
-    0x0000000000001040: 'Line',
-    0x0000000000001065: 'Rectangle',
-    0x0000000000001097: 'Ellipse',
-    0x0000000000001999: 'Circle',
-    0x0000000000002013: 'Point',
-    0x05622B0D69011E82: 'Compass',
-    0x12A822FB76A11646: 'CV Surface',
-    0x1EB3430074F93B07: 'Particle View',
-    0x2ECCA84028BF6E8D: 'Bone',
-    0x3BDB0E0C628140F6: 'VRayPlane',
-    0x4E9B599047DB14EF: 'Slider',
-    0x522E47057BF61478: 'Sky',
-    0x5FD602DF3C5575A1: 'VRayLight',
-}
 
 CONFIG = []
 CLS_DATA = []
@@ -1617,6 +1606,9 @@ def adjust_material(filename, search, obj, mat):
             refs = get_reference(mat)
             if refs:
                 material = get_vray_material(refs)
+        elif (uid == VRAY_LIGHT_MTL):  # VRayLightMtl fallback
+            material = Material()
+            material.set('emissive', (1.0, 1.0, 1.0))
         elif (uid == CORO_MTL):  # CoronaMtl
             mtl_id = mat.get_first(0x0FA0)
             refs = get_references(mat)
@@ -1665,6 +1657,7 @@ def adjust_material(filename, search, obj, mat):
             for ref in refs:
                 if (ref is not None):
                     material = adjust_material(filename, search, obj, ref)
+
         if (obj is not None) and (material is not None):
             if mtl_name is None:
                 matname = mtl_id.children[0].data if mtl_id else get_cls_name(mat)
@@ -1675,9 +1668,9 @@ def adjust_material(filename, search, obj, mat):
             texname = material.get('bitmap', None)
             if texname is not None:
                 matname = f"{matname}_{Path(texname).stem}"
-            objMaterial = bpy.data.materials.get(matname)
-            if objMaterial is None:
-                objMaterial = bpy.data.materials.new(matname)
+
+            # Always create a new material so different Max materials with the same class name don't overwrite each other
+            objMaterial = bpy.data.materials.new(matname)
             obj.data.materials.append(objMaterial)
             shader = PrincipledBSDFWrapper(objMaterial, is_readonly=False)
             shader.base_color = objMaterial.diffuse_color[:3] = material.get('diffuse', (0.8, 0.8, 0.8))
@@ -1724,6 +1717,7 @@ def adjust_material(filename, search, obj, mat):
                 shader.material.blend_method = 'HASHED'
 
 
+
 def get_bezier_floats(pos):
     refs = get_references(pos)
     floats = get_point_3d(pos)
@@ -1739,15 +1733,17 @@ def get_position(pos):
     if (pos):
         uid = get_guid(pos)
         if (uid == MATRIX_POS):  # Position XYZ
-            position = mathutils.Vector(get_bezier_floats(pos))
+            vals = get_bezier_floats(pos)
+            if len(vals) >= 3:
+                position = mathutils.Vector(vals[:3])
         elif (uid == 0x2008):  # Bezier Position
-            position = mathutils.Vector(pos.get_first(0x2503).data)
+            position = mathutils.Vector(pos.get_first(0x2503).data[:3])
         elif (uid == 0x442312):  # TCB Position
-            position = mathutils.Vector(pos.get_first(0x2503).data)
+            position = mathutils.Vector(pos.get_first(0x2503).data[:3])
         elif (uid == 0x4B4B1002):  # Position List
-            refs = get_references(pos)
-            if (len(refs) >= 3):
-                return get_position(refs[0])
+            for ref in get_references(pos):
+                if ref is not None:
+                    position += get_position(ref)
     return position
 
 
@@ -1757,16 +1753,19 @@ def get_rotation(pos):
         uid = get_guid(pos)
         if (uid == 0x2012):  # Euler XYZ
             rot = get_bezier_floats(pos)
-            rotation = mathutils.Euler((rot[0], rot[1], rot[2])).to_quaternion()
+            if len(rot) >= 3:
+                rotation = mathutils.Euler((rot[0], rot[1], rot[2]), 'XYZ').to_quaternion()
         elif (uid == 0x442313):  # TCB Rotation
             rot = pos.get_first(0x2504).data
-            rotation = mathutils.Quaternion((rot[3], rot[2], rot[1], rot[0]))
+            rotation = mathutils.Quaternion((rot[3], rot[0], rot[1], rot[2]))
         elif (uid == MATRIX_ROT):  # Rotation Wire
-            return get_rotation(get_references(pos)[0])
-        elif (uid == 0x4B4B1003):  # Rotation List
             refs = get_references(pos)
-            if (len(refs) > 3):
+            if refs:
                 return get_rotation(refs[0])
+        elif (uid == 0x4B4B1003):  # Rotation List
+            for ref in get_references(pos):
+                if ref is not None:
+                    rotation = rotation @ get_rotation(ref)
     return rotation
 
 
@@ -1775,24 +1774,22 @@ def get_scale(pos):
     if (pos):
         uid = get_guid(pos)
         if (uid == MATRIX_SCL):  # ScaleXYZ
-            pos = get_bezier_floats(pos)
+            vals = get_bezier_floats(pos)
+            if len(vals) >= 3:
+                scale = mathutils.Vector(vals[:3])
         elif (uid == 0x2010):  # Bezier Scale
-            scl = pos.get_first(0x2501)
-            if (scl is None):
-                scl = pos.get_first(0x2505)
-            pos = scl.data
+            scl = pos.get_first(0x2501) or pos.get_first(0x2505)
+            if scl:
+                scale = mathutils.Vector(scl.data[:3])
         elif (uid == 0x442315):  # TCB Zoom
-            scl = pos.get_first(0x2501)
-            if (scl is None):
-                scl = pos.get_first(0x2505)
-            pos = scl.data
+            scl = pos.get_first(0x2501) or pos.get_first(0x2505)
+            if scl:
+                scale = mathutils.Vector(scl.data[:3])
         elif (uid == 0x4B4B1002):  # Scale List
-            refs = get_references(pos)
-            if (len(refs) >= 3):
-                return get_scale(refs[0])
-        else:
-            pos = (1.0, 1.0, 1.0)
-        scale = mathutils.Vector(pos[:3])
+            for ref in get_references(pos):
+                if ref is not None:
+                    s = get_scale(ref)
+                    scale = mathutils.Vector((scale.x * s.x, scale.y * s.y, scale.z * s.z))
     return scale
 
 
@@ -1967,13 +1964,41 @@ def create_editable_mesh(context, settings, node, msh, mat):
     return created
 
 
+def find_evaluated_mesh(chunk, visited=None):
+    if chunk is None:
+        return None
+    if visited is None:
+        visited = set()
+    if id(chunk) in visited:
+        return None
+    visited.add(id(chunk))
+
+    uid = get_guid(chunk)
+    # Check if this chunk itself is an Editable Poly, Editable Mesh, or holds a mesh cache (0x08FE)
+    if uid in {POLY_MESH, EDIT_POLY} or chunk.get_first(0x08FE) is not None:
+        return chunk
+
+    # Otherwise search its references (modifier stack / derived objects)
+    for ref in get_references(chunk):
+        found = find_evaluated_mesh(ref, visited)
+        if found is not None:
+            return found
+    return None
+
+
 def create_shell(context, settings, node, shell, mat, mtx):
     refs = get_references(shell)
     created = []
     if refs:
-        msh = refs[-1]
-        created, uid = create_mesh(context, settings, node, msh, mat, mtx)
+        # First try to find an evaluated/modified mesh in the modifier stack
+        evaluated_msh = find_evaluated_mesh(shell)
+        if evaluated_msh is not None:
+            created, uid = create_mesh(context, settings, node, evaluated_msh, mat, mtx)
+        else:
+            msh = refs[-1]
+            created, uid = create_mesh(context, settings, node, msh, mat, mtx)
     return created
+
 
 
 def create_plane(context, settings, node, plane, mat, mtx):
@@ -1998,7 +2023,6 @@ def create_plane(context, settings, node, plane, mat, mtx):
         obj.name = name.data
     if ('MATERIAL' in obtypes):
         adjust_material(filename, search, obj, mat)
-    adjust_matrix(obj, mtx)
     created.append(obj)
     return created
 
@@ -2021,22 +2045,34 @@ def create_box(context, settings, node, box, mat, mtx):
                 depth = get_float(values[4].get_first(0x100).data)[0]
             except:
                 length = UNPACK_BOX_DATA(values[1].data)[6]
-                width  = UNPACK_BOX_DATA(values[2].data)[6]
+                width = UNPACK_BOX_DATA(values[2].data)[6]
                 depth = UNPACK_BOX_DATA(values[3].data)[6]
-        height = -depth if (depth < 0) else depth
-        bpy.ops.mesh.primitive_cube_add(size=1.0, scale=(width, length, height))
-        obj = context.selected_objects[0]
-        if name is not None:
-            obj.name = name.data
+        hw, hl = width * 0.5, length * 0.5
+        z0, z1 = (0.0, depth) if depth >= 0 else (depth, 0.0)
+        verts = [
+            (-hw, -hl, z0), (hw, -hl, z0), (hw, hl, z0), (-hw, hl, z0),
+            (-hw, -hl, z1), (hw, -hl, z1), (hw, hl, z1), (-hw, hl, z1),
+        ]
+        faces = [
+            (0, 3, 2, 1), (4, 5, 6, 7),
+            (0, 1, 5, 4), (1, 2, 6, 5),
+            (2, 3, 7, 6), (3, 0, 4, 7),
+        ]
+        mesh_name = name.data if name is not None else "Box"
+        mesh_data = bpy.data.meshes.new(mesh_name)
+        mesh_data.from_pydata(verts, [], faces)
+        mesh_data.update()
+        obj = bpy.data.objects.new(mesh_name, mesh_data)
+        context.view_layer.active_layer_collection.collection.objects.link(obj)
         if ('MATERIAL' in obtypes):
             adjust_material(filename, search, obj, mat)
     else:
-        obj = bpy.data.objects.new(name.data, None)
+        obj = bpy.data.objects.new(name.data if name else "Box", None)
         context.view_layer.active_layer_collection.collection.objects.link(obj)
         obj.empty_display_type = 'CUBE'
-    adjust_matrix(obj, mtx)
     created.append(obj)
     return created
+
 
 
 def create_sphere(context, settings, node, sphere, mat, mtx):
@@ -2061,7 +2097,6 @@ def create_sphere(context, settings, node, sphere, mat, mtx):
         obj.name = name.data
     if ('MATERIAL' in obtypes):
         adjust_material(filename, search, obj, mat)
-    adjust_matrix(obj, mtx)
     created.append(obj)
     return created
 
@@ -2088,7 +2123,6 @@ def create_torus(context, settings, node, torus, mat, mtx):
         obj.name = name.data
     if ('MATERIAL' in obtypes):
         adjust_material(filename, search, obj, mat)
-    adjust_matrix(obj, mtx)
     created.append(obj)
     return created
 
@@ -2121,7 +2155,6 @@ def create_cylinder(context, settings, node, cylinder, mat, mtx):
     else:
         obj = bpy.data.objects.new(name.data, None)
         context.view_layer.active_layer_collection.collection.objects.link(obj)
-    adjust_matrix(obj, mtx)
     created.append(obj)
     return created
 
@@ -2152,17 +2185,35 @@ def create_cone(context, settings, node, cone, mat, mtx):
         obj.name = name.data
     if ('MATERIAL' in obtypes):
         adjust_material(filename, search, obj, mat)
-    adjust_matrix(obj, mtx)
     created.append(obj)
     return created
 
 
-def create_skipable(context, node, skip):
-    name = node.get_first(0x0962)
-    if name is not None:
-        name = name.data
-        print("\tskipping %s '%s'... " % (skip, name))
-    return []
+def create_camera(context, node):
+    name = get_node_name(node)
+    cam_data = bpy.data.cameras.new(name)
+    cam_obj = bpy.data.objects.new(name, cam_data)
+    context.view_layer.active_layer_collection.collection.objects.link(cam_obj)
+    return [cam_obj]
+
+
+def create_light(context, node, uid):
+    name = get_node_name(node)
+    if uid in {VRAY_SUN, LIGHT_DIR}:
+        light_type = 'SUN'
+        energy = 3.0
+    elif uid == VRAY_LIGHT:
+        light_type = 'AREA'
+        energy = 50.0
+    else:
+        light_type = 'POINT'
+        energy = 100.0
+
+    light_data = bpy.data.lights.new(name=name, type=light_type)
+    light_data.energy = energy
+    light_obj = bpy.data.objects.new(name, light_data)
+    context.view_layer.active_layer_collection.collection.objects.link(light_obj)
+    return [light_obj]
 
 
 def create_mesh(context, settings, node, msh, mat, mtx):
@@ -2170,11 +2221,16 @@ def create_mesh(context, settings, node, msh, mat, mtx):
     uid = get_guid(msh)
     if msh is not None:
         object_list.clear()
-        if (uid in {POLY_MESH, EDIT_POLY}):
+        cls_name = get_cls_name(msh)
+        if 'VRaySun' in cls_name:
+            created = create_light(context, node, VRAY_SUN)
+        elif 'VRayLight' in cls_name:
+            created = create_light(context, node, VRAY_LIGHT)
+        elif (uid in {POLY_MESH, EDIT_POLY}):
             created = create_editable_poly(context, settings, node, msh, mat)
-        elif msh.get_first(0x08FE) and (uid in {0x10, 0x11, 0x12, 0x16, 0x15, 0x19, EDIT_MESH}):
+        elif msh.get_first(0x08FE):
             created = create_editable_mesh(context, settings, node, msh, mat)
-        elif (uid in {0x10, 0x19} and 'PRIMITIVE' in settings[1]):
+        elif (uid in {0x10, 0x14, 0x19} and 'PRIMITIVE' in settings[1]):
             created = create_box(context, settings, node, msh, mat, mtx)
         elif (uid == 0x011 and 'PRIMITIVE' in settings[1]):
             created = create_sphere(context, settings, node, msh, mat, mtx)
@@ -2188,19 +2244,25 @@ def create_mesh(context, settings, node, msh, mat, mtx):
             created = create_plane(context, settings, node, msh, mat, mtx)
         elif (uid in {0x2032, 0x2033}):
             created = create_shell(context, settings, node, msh, mat, mtx)
-        elif (uid == DUMMY and 'EMPTY' in settings[1]):
+        elif (uid == DUMMY):
             created = [create_dummy_object(context, node, uid)]
         elif (uid == BIPED_OBJ and 'ARMATURE' in settings[1]):
             created = [create_dummy_object(context, node, uid)]
-        elif (uid == BOOLEAN):
-            boolrefs = get_references(get_references(msh)[0])
-            for ref in boolrefs:
-                created, uid = create_mesh(context, settings, node, ref, mat, mtx)  
-        else:
-            skip = SKIPPABLE.get(uid)
-            if (skip is not None):
-                created = create_skipable(context, node, skip)
+        elif (uid in {BOOLEAN, 0x5A0A66C36E7A208B}):
+            bool_created = []
+            for sub in get_references(msh):
+                for ref in get_references(sub):
+                    sub_objs, _ = create_mesh(context, settings, node, ref, mat, mtx)
+                    bool_created.extend(sub_objs)
+            created = bool_created
+        elif (uid == CAM_FREE):
+            created = create_camera(context, node)
+        elif (uid == CAM_TARGET):
+            created = [create_dummy_object(context, node, uid)]
+        elif (uid in {VRAY_SUN, VRAY_LIGHT, LIGHT_OMNI, LIGHT_DIR}):
+            created = create_light(context, node, uid)
     return created, uid
+
 
 
 def create_object(context, settings, node, transform):
@@ -2219,7 +2281,7 @@ def create_object(context, settings, node, transform):
             nodesize = node.get_first(0x96C)
             quats = noderota.data if noderota else (0.0, 0.0, 0.0, 1.0)
             pivot = mathutils.Vector(nodeloca.data if nodeloca else (0.0, 0.0, 0.0))
-            angle = mathutils.Quaternion((quats[3], quats[2], quats[1], quats[0]))
+            angle = mathutils.Quaternion((quats[3], quats[0], quats[1], quats[2]))
             scale = mathutils.Vector(nodesize.data[:3] if nodesize else (1.0, 1.0, 1.0))
             p_mtx = mathutils.Matrix.LocRotScale(pivot, angle, scale)
             obj.data.transform(p_mtx)
@@ -2237,29 +2299,54 @@ def make_scene(context, settings, mscale, transform, parent):
             except Exception as exc:
                 print("\tImportError: %s %s" % (exc, chunk), get_node_name(chunk))
 
-    # Apply matrix and assign parents to objects
     objects = dict(imported)
+    computed_world = {}
+
+    def get_world_matrix(node_name, visited=None):
+        if node_name in computed_world:
+            return computed_world[node_name]
+        if visited is None:
+            visited = set()
+        if node_name in visited:
+            return mathutils.Matrix.Identity(4)
+        visited.add(node_name)
+
+        local_mtx = matrix_dict.get(node_name, mathutils.Matrix.Identity(4))
+        pt_name = parent_dict.get(node_name)
+
+        if pt_name and pt_name in objects:
+            parent_world = get_world_matrix(pt_name, visited)
+            world_mtx = parent_world @ local_mtx
+        else:
+            world_mtx = local_mtx
+
+        computed_world[node_name] = world_mtx
+        return world_mtx
+
+    # 1. Assign world transforms in proper parent-before-child order
+    for idx, objs in objects.items():
+        world_mtx = get_world_matrix(idx)
+        for obj in objs:
+            if transform:
+                obj.matrix_world = mscale @ world_mtx
+            else:
+                obj.matrix_world = mscale @ obj.matrix_world
+
+    # 2. Assign Blender parents without altering the already-computed world transforms
     for idx, objs in objects.items():
         pt_name = parent_dict.get(idx)
         parents = objects.get(pt_name)
-        obj_mtx = matrix_dict.get(idx, mathutils.Matrix())
-        prt_mtx = matrix_dict.get(pt_name, mathutils.Matrix())
-        for obj in objs:
-            if parents:
+        if parents:
+            parent_obj = parents[0]
+            for obj in objs:
                 try:
-                    obj.parent = parents[0]
+                    saved_world = obj.matrix_world.copy()
+                    obj.parent = parent_obj
+                    obj.matrix_parent_inverse = parent_obj.matrix_world.inverted()
+                    obj.matrix_world = saved_world
                 except TypeError as te:
                     print("\tTypeError: %s '%s'" % (te, pt_name))
-            if obj_mtx:
-                if obj.parent and obj.parent.empty_display_type != 'SINGLE_ARROW':
-                    trans_mtx = obj.parent.matrix_world @ obj_mtx
-                else:
-                    trans_mtx = prt_mtx @ obj_mtx
-                if transform:
-                    obj.matrix_world = trans_mtx
-                obj.matrix_world = mscale @ obj.matrix_world
-
-
+                    
 def read_meta_data(maxfile):
     """The asset paths (FileAssetMetaData), found by name: with the Summary Information streams
     present it is not the 11th entry."""
@@ -2271,6 +2358,7 @@ def read_meta_data(maxfile):
 
 
 def read_scene(context, maxfile, settings, mscale, transform):
+
     global SCENE_LIST, META_DATA
     SCENE_LIST = read_chunks(maxfile, 'Scene', SceneChunk)
     META_DATA = read_meta_data(maxfile)
