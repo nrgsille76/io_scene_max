@@ -1751,13 +1751,20 @@ def get_position(pos):
     return position
 
 
+def get_euler_order(ctrl):
+    """Axis order of an Euler XYZ controller, stored in chunk 0x1003 (0 is XYZ)"""
+    chunk = ctrl.get_first(0x1003)
+    value = get_long(chunk.data, 0)[0] if (chunk and len(chunk.data) > 3) else 0
+    return 'ZYX' if value == 0x68 else 'XYZ'
+
+
 def get_rotation(pos):
     rotation = mathutils.Quaternion()
     if (pos):
         uid = get_guid(pos)
         if (uid == 0x2012):  # Euler XYZ
             rot = get_bezier_floats(pos)
-            rotation = mathutils.Euler((rot[0], rot[1], rot[2])).to_quaternion()
+            rotation = mathutils.Euler((rot[0], rot[1], rot[2]), get_euler_order(pos)).to_quaternion()
         elif (uid == 0x442313):  # TCB Rotation
             rot = pos.get_first(0x2504).data
             rotation = mathutils.Quaternion((rot[3], rot[2], rot[1], rot[0]))
